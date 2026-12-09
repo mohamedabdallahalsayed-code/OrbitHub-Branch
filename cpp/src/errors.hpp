@@ -36,6 +36,11 @@ public:
         : BranchError("PROTECTED_PATH", 403, "\"" + path + "\" is protected (.github/ and secret files are never written).") {}
 };
 
+class ForceUpdateError : public BranchError {
+public:
+    ForceUpdateError() : BranchError("FORCE_NOT_ALLOWED", 403, "Force updates are never allowed.") {}
+};
+
 class UnsafeOperationError : public BranchError {
 public:
     UnsafeOperationError(const std::string& code, const std::string& message) : BranchError(code, 422, message) {}

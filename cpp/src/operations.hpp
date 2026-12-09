@@ -16,9 +16,11 @@ public:
     virtual void apply(RepoTree& tree) const = 0;      // performs the change on the in-memory tree
     virtual void addDetails(Json& out) const = 0;      // kind-specific fields of the JSON
 
+    std::string key() const { return kind() + ":" + path_; }
+
     Json toJson() const {
         Json j = Json::object();
-        j.set("key", kind() + ":" + path_);
+        j.set("key", key());
         j.set("type", kind());
         j.set("path", path_);
         addDetails(j);
@@ -110,8 +112,8 @@ private:
 
 class UpdateOperation : public Operation {
 public:
-    UpdateOperation(std::string path, std::string before, std::string content, std::string reason)
-        : Operation(std::move(path), std::move(reason)), before_(std::move(before)), content_(std::move(content)) {}
+    UpdateOperation(std::string path, std::string before, std::string content, std::string reason, std::string mode = "100644")
+        : Operation(std::move(path), std::move(reason)), before_(std::move(before)), content_(std::move(content)), mode_(std::move(mode)) {}
 
     std::string kind() const override { return "update"; }
 
@@ -123,12 +125,13 @@ public:
     }
 
     void addDetails(Json& out) const override {
+        out.set("mode", mode_);
         out.set("before", before_);  // the old text, so a UI can show a diff
         out.set("content", content_);
     }
 
 private:
-    std::string before_, content_;
+    std::string before_, content_, mode_;
 };
 
 }  // namespace branch

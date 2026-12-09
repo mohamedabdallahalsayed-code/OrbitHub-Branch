@@ -42,16 +42,18 @@ export class GitHubAppAuthService {
     throw new Error('Set GITHUB_PRIVATE_KEY_PATH or GITHUB_PRIVATE_KEY');
   }
 
+  /** The token is limited to this one repository and to the two permissions the module needs. */
   public async getInstallationOctokit(owner: string, repo: string): Promise<Octokit> {
     try {
-      const { data } = await this.app.octokit.request('GET /repos/{owner}/{repo}/installation', {
-        owner,
-        repo,
+      const { data: installation } = await this.app.octokit.request('GET /repos/{owner}/{repo}/installation', { owner, repo });
+      const { data } = await this.app.octokit.request('POST /app/installations/{installation_id}/access_tokens', {
+        installation_id: installation.id,
+        repositories: [repo],
+        permissions: { contents: 'write', pull_requests: 'write' },
       });
-      const client = await this.app.getInstallationOctokit(data.id);
-      return client as unknown as Octokit;
+      return new Octokit({ auth: data.token });
     } catch (err) {
-      throw new GitHubApiExecutionError('getRepoInstallation', err);
+      throw new GitHubApiExecutionError('getInstallationToken', err);
     }
   }
 }

@@ -8,7 +8,9 @@
 #include "../src/guard.hpp"
 #include "../src/json.hpp"
 #include "../src/operations.hpp"
-#include "../src/planner.hpp"
+#include "../src/gitignore.hpp"
+#include "../src/link_checker.hpp"
+#include "../src/organizer_planner.hpp"
 
 using namespace branch;
 
@@ -74,7 +76,7 @@ PlanRequest request(std::vector<TreeEntry> tree) {
 
 const Operation* find(const Plan& plan, const std::string& key) {
     for (const auto& op : plan.operations)
-        if (op->toJson().at("key").asString() == key) return op.get();
+        if (op->key() == key) return op.get();
     return nullptr;
 }
 
@@ -146,12 +148,12 @@ TEST("guard blocks .github, code moves, unsafe deletes and secret writes") {
     guard.checkOne(MoveOperation("a.png", "assets/a.png", "s", "100644", "r"));
 }
 
-// ---------- Planner (composition)
+// ---------- OrganizerPlanner (composition)
 
 TEST("planner builds the full plan") {
     PlanRequest r = request({file("logo.png"), file("report.pdf"), file("index.ts"), file(".env"), file("debug.log"), file("README.md"), file("package.json")});
     r.files["README.md"] = "![Logo](./logo.png)\n[Report](report.pdf)\n";
-    Plan plan = Planner().plan(r);
+    Plan plan = OrganizerPlanner().plan(r);
     CHECK(plan.branch == "orbithub/cleanup-20261124-k3x9a2");
     CHECK(find(plan, "move:assets/logo.png") && find(plan, "move:docs/report.pdf"));
     CHECK(find(plan, "delete:.env") && find(plan, "delete:debug.log"));
@@ -163,7 +165,7 @@ TEST("planner builds the full plan") {
 }
 
 TEST("planner leaves .github alone and never moves code") {
-    Plan plan = Planner().plan(request({file(".github/logo.png"), file(".github/old.log"), file("a.ts"), file("b.py")}));
+    Plan plan = OrganizerPlanner().plan(request({file(".github/logo.png"), file(".github/old.log"), file("a.ts"), file("b.py")}));
     for (const auto& op : plan.operations) CHECK(!isInsideGithubDir(op->path()));
     CHECK(plan.suggestions.size() == 2);
 }
@@ -171,7 +173,7 @@ TEST("planner leaves .github alone and never moves code") {
 TEST("planner asks for the files it needs instead of guessing") {
     PlanRequest r = request({file("logo.png"), file("README.md"), file("index.html"), file(".gitignore"), file("x.log")});
     try {
-        Planner().plan(r);
+        OrganizerPlanner().plan(r);
         CHECK(false);
     } catch (const NeedsFilesError& e) {
         CHECK(e.paths().size() == 3);  // README.md, index.html, .gitignore
@@ -182,7 +184,7 @@ TEST("unchecked operations are left out and links follow the moves that remain")
     PlanRequest r = request({file("logo.png"), file("report.pdf"), file("README.md"), file(".gitignore")});
     r.files["README.md"] = "![l](logo.png) [r](report.pdf)";
     r.exclude = {"move:docs/report.pdf", "create:.gitignore"};
-    Plan plan = Planner().plan(r);
+    Plan plan = OrganizerPlanner().plan(r);
     CHECK(find(plan, "move:docs/report.pdf") == nullptr);
     const std::string readme = find(plan, "update:README.md")->toJson().at("content").asString();
     CHECK(readme.find("assets/logo.png") != std::string::npos && readme.find("(report.pdf)") != std::string::npos);
@@ -191,26 +193,26 @@ TEST("unchecked operations are left out and links follow the moves that remain")
 TEST("truncated trees and empty plans cannot be executed") {
     PlanRequest truncated = request({file("a.log")});
     truncated.truncated = true;
-    CHECK(!Planner().plan(truncated).executable());
-    Plan nothing = Planner().plan(request({file("README.md"), file(".gitignore"), file("src/a.ts")}));
+    CHECK(!OrganizerPlanner().plan(truncated).executable());
+    Plan nothing = OrganizerPlanner().plan(request({file("README.md"), file(".gitignore"), file("src/a.ts")}));
     CHECK(!nothing.executable() && nothing.blockers[0] == "no_changes");
 }
 
 TEST("planner rejects bad input and never accepts secret contents") {
     PlanRequest r = request({file("a.log")});
     r.owner = "..";
-    CHECK_THROWS(Planner().plan(r), InvalidInputError);
+    CHECK_THROWS(OrganizerPlanner().plan(r), InvalidInputError);
     r = request({file("a.log")});
     r.baseBranch = "main/../../x";
-    CHECK_THROWS(Planner().plan(r), InvalidInputError);
+    CHECK_THROWS(OrganizerPlanner().plan(r), InvalidInputError);
     r = request({file("a.log")});
     r.files[".env"] = "SECRET=1";
-    CHECK_THROWS(Planner().plan(r), InvalidInputError);
+    CHECK_THROWS(OrganizerPlanner().plan(r), InvalidInputError);
 }
 
 TEST("the same request always gives the same plan") {
     PlanRequest r = request({file("b.png"), file("a.png"), file("x.log")});
-    CHECK(Planner().plan(r).operations.size() == Planner().plan(r).operations.size());
+    CHECK(OrganizerPlanner().plan(r).operations.size() == OrganizerPlanner().plan(r).operations.size());
     const std::string json = Json::parse(analyze("{\"action\":\"guard\",\"targetBranch\":\"orbithub/x\",\"operations\":[]}")).dump();
     CHECK(json == Json::parse(analyze("{\"action\":\"guard\",\"targetBranch\":\"orbithub/x\",\"operations\":[]}")).dump());
 }
@@ -236,7 +238,7 @@ TEST("analyze guard action applies the same rules") {
 TEST("Arabic text, quotes and newlines survive as valid JSON") {
     PlanRequest r = request({file("logo.png"), file("README.md")});
     r.files["README.md"] = "# \"مرحبا\"\n![شعار](./logo.png)\t😀\n";
-    Plan plan = Planner().plan(r);
+    Plan plan = OrganizerPlanner().plan(r);
     const std::string wire = find(plan, "update:README.md")->toJson().dump();
     CHECK(Json::parse(wire).at("before").asString() == r.files["README.md"]);
     CHECK(wire.find('\n') == std::string::npos);
@@ -245,7 +247,7 @@ TEST("Arabic text, quotes and newlines survive as valid JSON") {
 TEST("hostile README with a huge whitespace run is handled quickly") {
     PlanRequest r = request({file("logo.png"), file("README.md")});
     r.files["README.md"] = "<img src" + std::string(2 * 1024 * 1024, ' ') + "= \"logo.png\"> ](./logo.png)";
-    Plan plan = Planner().plan(r);
+    Plan plan = OrganizerPlanner().plan(r);
     CHECK(find(plan, "update:README.md") != nullptr);
 }
 
@@ -257,6 +259,98 @@ TEST("the example request from examples/ gives the expected changes") {
     CHECK(out.at("status").asString() == "ok");
     CHECK(out.at("plan").at("summary").at("movedCount").asNumber() == 1);
     CHECK(out.at("plan").at("summary").at("deletedCount").asNumber() == 1);
+}
+
+// ---------- LinkChecker
+
+TEST("links are rewritten relative to the file that holds them") {
+    const LinkChecker links({{"logo.png", "assets/logo.png"}, {"my report.pdf", "docs/my report.pdf"}});
+    CHECK(links.rewrite("README.md", "![a](./logo.png \"t\") [b](my%20report.pdf#p2)") ==
+          "![a](assets/logo.png \"t\") [b](docs/my%20report.pdf#p2)");
+    CHECK(links.rewrite("README.md", "[b](<my report.pdf>)\n[id]: logo.png\n") == "[b](<docs/my%20report.pdf>)\n[id]: assets/logo.png\n");
+    CHECK(links.rewrite("web/index.html", "<img src='../logo.png?v=1'>") == "<img src='../assets/logo.png?v=1'>");
+    CHECK(links.rewrite("docs/README.md", "![a](../logo.png) ![r](/logo.png)") == "![a](../assets/logo.png) ![r](/assets/logo.png)");
+}
+
+TEST("links that cannot be verified are left exactly as written") {
+    const LinkChecker links({{"logo.png", "assets/logo.png"}});
+    for (const char* text : {"![x](https://a.io/logo.png)", "![x](//cdn/logo.png)", "![x](missing.png)", "![x](../logo.png)", "![x](Logo.png)",
+                             "`![x](logo.png)`", "```\n![x](logo.png)\n```\n", "logo.png", "![x](logo.png.bak)", "![x](logo.png"})
+        CHECK(links.rewrite("README.md", text) == text);
+    CHECK(links.rewrite("web/page.html", "<img src=\"logo.png\">") == "<img src=\"logo.png\">");  // means web/logo.png
+    CHECK(links.rewrite("page.html", "<img src=\"/logo.png\">") == "<img src=\"/logo.png\">");
+}
+
+TEST("nested README files are checked too") {
+    PlanRequest r = request({file("logo.png"), file("README.md"), file("sub/README.md")});
+    r.files["README.md"] = "x";
+    r.files["sub/README.md"] = "![l](../logo.png)";
+    Plan plan = OrganizerPlanner().plan(r);
+    CHECK(find(plan, "update:sub/README.md")->toJson().at("content").asString() == "![l](../assets/logo.png)");
+}
+
+// ---------- GitignoreGenerator (Strategy)
+
+TEST("each ignore strategy contributes only when its stack is present") {
+    const GitignoreGenerator generator;
+    const std::string python = generator.create({"Python"}, {});
+    CHECK(python.find("__pycache__/") != std::string::npos && python.find(".DS_Store") != std::string::npos);
+    CHECK(python.find("node_modules/") == std::string::npos && python.find("*.class") == std::string::npos);
+}
+
+TEST("an existing .gitignore keeps its lines and keeps the env example visible") {
+    const GitignoreGenerator generator;
+    const std::string out = generator.extend("secret/\r\n*.log\r\n", {"*.log", ".env.*"});
+    CHECK(out.find("secret/") == 0 && out.find(".env.*\n!.env.example\n") != std::string::npos);
+    CHECK(out.find("*.log") == out.rfind("*.log"));
+    CHECK(generator.extend("*.log\n", {"*.log"}) == "*.log\n");
+}
+
+// ---------- edge cases
+
+TEST("files that differ only in letter case do not break the plan") {
+    PlanRequest r = request({file("a.png"), file("A.png"), file("README.md"), file(".gitignore")});
+    r.files["README.md"] = "";
+    Plan plan = OrganizerPlanner().plan(r);
+    CHECK(plan.executable() && plan.operations.size() == 1 && !plan.warnings.empty());
+}
+
+TEST("existing folders keep their spelling and a file named like the folder blocks the move") {
+    PlanRequest r = request({file("a.png"), file("Assets/b.png"), file("docs"), file("c.pdf"), file("README.md")});
+    r.files["README.md"] = "";
+    Plan plan = OrganizerPlanner().plan(r);
+    CHECK(find(plan, "move:Assets/a.png") != nullptr);
+    CHECK(find(plan, "move:docs/c.pdf") == nullptr);
+}
+
+TEST("symbolic links are never moved or rewritten") {
+    PlanRequest r = request({file("a.png", "120000"), file("b.png"), file("README.md", "120000"), file(".gitignore", "120000"), file("x.log")});
+    Plan plan = OrganizerPlanner().plan(r);
+    CHECK(find(plan, "move:assets/a.png") == nullptr && find(plan, "update:README.md") == nullptr && find(plan, "update:.gitignore") == nullptr);
+}
+
+TEST("env templates are kept") {
+    for (const char* name : {".env.example", ".env.sample", ".env.template", "api/.env.local.example"}) CHECK(!SecretRule().matches(file(name)));
+    CHECK(SecretRule().matches(file(".env.production")));
+}
+
+TEST("guard rejects git internals, shared sources and forced updates") {
+    Guard guard;
+    CHECK_THROWS(guard.checkOne(CreateOperation(".git/config", "x", "r")), InvalidInputError);
+    CHECK_THROWS(guard.checkOne(CreateOperation("a/.GIT/x", "x", "r")), InvalidInputError);
+    std::vector<std::unique_ptr<Operation>> twice;
+    twice.push_back(std::make_unique<MoveOperation>("a.png", "assets/a.png", "s", "100644", "r"));
+    twice.push_back(std::make_unique<MoveOperation>("a.png", "docs/a.png", "s", "100644", "r"));
+    CHECK_THROWS(guard.checkOperations(twice), InvalidInputError);
+    const Json forced = Json::parse(analyze(R"({"action":"guard","targetBranch":"orbithub/x","force":true,"operations":[]})"));
+    CHECK(forced.at("error").at("code").asString() == "FORCE_NOT_ALLOWED");
+}
+
+TEST("out of range numbers are rejected, not converted") {
+    for (const char* now : {"1e300", "-5", "1e999"}) {
+        const std::string text = std::string(R"({"action":"plan","owner":"o","repo":"r","baseBranch":"main","baseSha":"f29978d0","uniqueId":"abcdef","tree":[],"now":)") + now + "}";
+        CHECK(Json::parse(analyze(text)).at("status").asString() == "error");
+    }
 }
 
 int main() {

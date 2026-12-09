@@ -50,6 +50,20 @@ export class PlanNotExecutableError extends BranchModuleError {
   }
 }
 
+/** 409: deleting the branch would destroy work, or would not undo anything. */
+export class RollbackNotPossibleError extends BranchModuleError {
+  constructor(reason: string) {
+    super('ROLLBACK_NOT_POSSIBLE', 409, `Rollback refused: ${reason}`);
+  }
+}
+
+/** 503: the audit log is required but its database cannot be used. */
+export class AuditUnavailableError extends BranchModuleError {
+  constructor(reason: string) {
+    super('AUDIT_UNAVAILABLE', 503, `Audit log unavailable: ${reason}`);
+  }
+}
+
 /** 403: attempt to write to / delete main or master. */
 export class ProtectedBranchError extends BranchModuleError {
   constructor(branchName: string) {

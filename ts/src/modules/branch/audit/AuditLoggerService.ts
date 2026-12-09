@@ -3,18 +3,11 @@ import { and, desc, eq } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { branchAuditLogs } from '../../../db/schema/auditLogs.js';
+import { AuditUnavailableError } from '../errors/BranchErrors.js';
 import type { AuditRecord, IAuditRepository, NewAuditRecord } from '../types/BranchTypes.js';
 
-/** Polymorphic storage base: shared template, storage-specific hooks. */
-export abstract class AuditRepositoryBase implements IAuditRepository {
-  public abstract readonly kind: string;
-  public abstract save(record: NewAuditRecord): Promise<AuditRecord>;
-  public abstract markRolledBack(owner: string, repo: string, branchName: string): Promise<boolean>;
-  public abstract list(owner: string, repo: string): Promise<AuditRecord[]>;
-  public abstract recent(limit: number): Promise<AuditRecord[]>;
-}
-
-export class InMemoryAuditRepository extends AuditRepositoryBase {
+/** Lost when the process ends. For local runs and tests only. */
+export class InMemoryAuditRepository implements IAuditRepository {
   public readonly kind = 'memory';
   private readonly rows: AuditRecord[] = [];
 
@@ -35,28 +28,24 @@ export class InMemoryAuditRepository extends AuditRepositoryBase {
     return changed;
   }
 
-  public async list(owner: string, repo: string): Promise<AuditRecord[]> {
-    return this.rows.filter((r) => r.repoOwner === owner && r.repoName === repo);
-  }
-
   public async recent(limit: number): Promise<AuditRecord[]> {
     return [...this.rows].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, limit);
   }
 }
 
-export class PostgresAuditRepository extends AuditRepositoryBase {
+export class PostgresAuditRepository implements IAuditRepository {
   public readonly kind = 'postgres';
 
   constructor(
     private readonly db: NodePgDatabase,
     private readonly pool: pg.Pool,
-  ) {
-    super();
-  }
+  ) {}
 
   /** Connects and ensures the table exists. Throws if unreachable. */
   public static async connect(connectionString: string): Promise<PostgresAuditRepository> {
     const pool = new pg.Pool({ connectionString, connectionTimeoutMillis: 2000, max: 2 });
+    // An idle connection that drops must not crash the process.
+    pool.on('error', () => console.warn('[audit] a database connection was lost'));
     try {
       await pool.query(`CREATE TABLE IF NOT EXISTS branch_audit_logs (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -92,22 +81,13 @@ export class PostgresAuditRepository extends AuditRepositoryBase {
           eq(branchAuditLogs.repoOwner, owner),
           eq(branchAuditLogs.repoName, repo),
           eq(branchAuditLogs.branchName, branchName),
+          eq(branchAuditLogs.status, 'executed'),
         ),
       )
       .returning({ id: branchAuditLogs.id });
     return res.length > 0;
   }
 
-  public async list(owner: string, repo: string): Promise<AuditRecord[]> {
-    const rows = await this.db
-      .select()
-      .from(branchAuditLogs)
-      .where(and(eq(branchAuditLogs.repoOwner, owner), eq(branchAuditLogs.repoName, repo)))
-      .orderBy(desc(branchAuditLogs.createdAt));
-    return rows as AuditRecord[];
-  }
-
-  /** Parameterized by drizzle: limit is bound as a query parameter, never concatenated. */
   public async recent(limit: number): Promise<AuditRecord[]> {
     const rows = await this.db.select().from(branchAuditLogs).orderBy(desc(branchAuditLogs.createdAt)).limit(limit);
     return rows as AuditRecord[];
@@ -118,20 +98,32 @@ export class PostgresAuditRepository extends AuditRepositoryBase {
   }
 }
 
-/** Facade over an injected repository. */
+export interface AuditSettings {
+  databaseUrl?: string | undefined;
+  /** Refuse to run without PostgreSQL. */
+  required?: boolean;
+}
+
 export class AuditLoggerService {
   constructor(private readonly repository: IAuditRepository) {}
 
-  /** Picks Postgres if reachable, else falls back to memory with a console notice. */
-  public static async create(databaseUrl = process.env.DATABASE_URL): Promise<AuditLoggerService> {
+  public static async create(
+    settings: AuditSettings = {
+      databaseUrl: process.env.DATABASE_URL,
+      required: process.env.AUDIT_REQUIRED === 'true' || process.env.NODE_ENV === 'production',
+    },
+  ): Promise<AuditLoggerService> {
+    const { databaseUrl, required = false } = settings;
     if (databaseUrl) {
       try {
         return new AuditLoggerService(await PostgresAuditRepository.connect(databaseUrl));
       } catch {
-        console.warn('[audit] PostgreSQL unreachable, using in-memory audit log.');
+        if (required) throw new AuditUnavailableError('cannot connect to PostgreSQL.');
+        console.warn('[audit] PostgreSQL unreachable: records are kept in memory and will be lost on exit.');
       }
     } else {
-      console.warn('[audit] DATABASE_URL not set, using in-memory audit log.');
+      if (required) throw new AuditUnavailableError('DATABASE_URL is not set.');
+      console.warn('[audit] DATABASE_URL not set: records are kept in memory and will be lost on exit.');
     }
     return new AuditLoggerService(new InMemoryAuditRepository());
   }
@@ -141,13 +133,14 @@ export class AuditLoggerService {
   }
 
   public logExecution(input: {
-    actorId?: string;
+    actorId?: string | undefined;
     owner: string;
     repo: string;
     baseBranch: string;
     branchName: string;
-    prNumber: number;
-    prUrl: string;
+    status: 'executed' | 'failed';
+    prNumber?: number;
+    prUrl?: string;
     summary: Record<string, unknown>;
   }): Promise<AuditRecord> {
     return this.repository.save({
@@ -156,10 +149,10 @@ export class AuditLoggerService {
       repoName: input.repo,
       baseBranch: input.baseBranch,
       branchName: input.branchName,
-      prNumber: input.prNumber,
-      prUrl: input.prUrl,
+      prNumber: input.prNumber ?? null,
+      prUrl: input.prUrl ?? null,
       operationsSummary: input.summary,
-      status: 'executed',
+      status: input.status,
     });
   }
 

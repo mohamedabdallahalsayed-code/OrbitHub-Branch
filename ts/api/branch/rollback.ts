@@ -7,7 +7,6 @@ export default postHandler(async (body) => {
   const input = mod.guard.validate(BranchSafetyGuard.schemas.rollback, body);
   mod.guard.assertSafeTargetBranch(input.branchName);
   const octokit = await mod.auth.getInstallationOctokit(input.owner, input.repo);
-  await mod.engine.rollbackBranch(octokit, input.owner, input.repo, input.branchName);
-  await mod.audit.logRollback(input.owner, input.repo, input.branchName);
-  return { success: true, branchName: input.branchName, status: 'rolled_back' };
+  const { audited } = await mod.workflow.rollback(octokit, input.owner, input.repo, input.branchName);
+  return { success: true, branchName: input.branchName, status: 'rolled_back', audited };
 });

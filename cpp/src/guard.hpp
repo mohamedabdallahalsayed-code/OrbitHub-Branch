@@ -26,10 +26,14 @@ public:
     }
 
     void checkOperations(const std::vector<std::unique_ptr<Operation>>& operations) const {
-        std::set<std::string> targets;
+        std::set<std::string> used;
+        auto claim = [&](const std::string& path) {
+            if (!used.insert(toLower(path)).second) throw InvalidInputError("two operations use the same path: " + path);
+        };
         for (const auto& op : operations) {
             checkOne(*op);
-            if (!targets.insert(toLower(op->path())).second) throw InvalidInputError("two operations use the same path: " + op->path());
+            claim(op->path());
+            if (const auto* move = dynamic_cast<const MoveOperation*>(op.get())) claim(move->from());
         }
     }
 

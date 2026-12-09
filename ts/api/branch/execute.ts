@@ -14,17 +14,6 @@ export default postHandler(async (body) => {
     ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
     ...(input.exclude ? { exclude: input.exclude } : {}),
   });
-  const result = await mod.engine.executePlan(octokit, plan, { expectedBaseSha: input.expectedBaseSha });
-
-  await mod.audit.logExecution({
-    ...(input.actorId ? { actorId: input.actorId } : {}),
-    owner: plan.owner,
-    repo: plan.repo,
-    baseBranch: plan.baseBranch,
-    branchName: result.branchName,
-    prNumber: result.prNumber,
-    prUrl: result.prUrl,
-    summary: { ...plan.summary },
-  });
-  return { branchName: result.branchName, commitSha: result.commitSha, prNumber: result.prNumber, prUrl: result.prUrl };
+  const { branchName, commitSha, prNumber, prUrl, audited } = await mod.workflow.execute(octokit, plan, input);
+  return { branchName, commitSha, prNumber, prUrl, audited };
 });

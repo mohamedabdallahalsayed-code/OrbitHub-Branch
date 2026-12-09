@@ -6,6 +6,7 @@ import {
   BranchValidationError,
   GitHubApiExecutionError,
   PlanNotExecutableError,
+  RollbackNotPossibleError,
   StaleBaseError,
 } from '../errors/BranchErrors.js';
 import { PathRules } from '../guards/PathRules.js';
@@ -22,15 +23,15 @@ interface TreeEntry {
 
 const asMode = (mode: string): FileMode => (mode === '100755' || mode === '120000' ? mode : '100644');
 
-/**
- * Serverless 6-step Git Data API pipeline. No git clone, no local disk.
- * Everything lands in one atomic commit on an isolated branch.
- */
 export interface ExecuteOptions {
   /** baseSha the user saw in the preview. Execution is refused if the base branch moved since. */
   expectedBaseSha?: string;
 }
 
+/** Written into the commit message so a rollback can tell whether the branch still holds only our commit. */
+const TREE_MARKER = 'OrbitHub-Tree: ';
+
+/** Git Data API pipeline without a clone: ref, blobs, tree, one commit, new branch, pull request. */
 export class GitDataBranchService {
   constructor(
     private readonly guard: BranchSafetyGuard,
@@ -80,7 +81,7 @@ export class GitDataBranchService {
       } else if (op.type === 'delete') {
         entries.push({ path: op.path, mode: '100644', type: 'blob', sha: null });
       } else {
-        entries.push({ path: op.path, mode: op.type === 'create' ? asMode(op.mode) : '100644', type: 'blob', sha: blobShas.get(op) as string });
+        entries.push({ path: op.path, mode: asMode(op.mode), type: 'blob', sha: blobShas.get(op) as string });
       }
     }
     const treeSha = await this.step('createTree', async () => {
@@ -96,7 +97,7 @@ export class GitDataBranchService {
         octokit.rest.git.createCommit({
           owner,
           repo,
-          message: 'chore(orbithub): organize repository structure and add missing docs',
+          message: `chore(orbithub): organize repository structure\n\n${TREE_MARKER}${treeSha}`,
           tree: treeSha,
           parents: [baseSha],
         }),
@@ -107,20 +108,28 @@ export class GitDataBranchService {
     // Step 5: isolated branch (retry with -HHmmss if today's name is taken)
     const branchName = await this.createBranch(octokit, owner, repo, plan.proposedBranchName, commitSha);
 
-    // Step 6: pull request
-    const pr = await this.step('createPull', async () => {
-      const { data } = await this.throttler.run(() =>
-        octokit.rest.pulls.create({
-          owner,
-          repo,
-          title: 'OrbitHub: organize repository / تنظيم المستودع',
-          head: branchName,
-          base: plan.baseBranch,
-          body: this.buildPrBody(plan, branchName),
-        }),
-      );
-      return data;
-    });
+    // Step 6: pull request. Without it the new branch is useless, so a failure removes the branch again.
+    let pr: { number: number; html_url: string };
+    try {
+      pr = await this.step('createPull', async () => {
+        const { data } = await this.throttler.run(() =>
+          octokit.rest.pulls.create({
+            owner,
+            repo,
+            title: 'OrbitHub: organize repository / تنظيم المستودع',
+            head: branchName,
+            base: plan.baseBranch,
+            body: this.buildPrBody(plan, branchName),
+          }),
+        );
+        return data;
+      });
+    } catch (err) {
+      await this.throttler
+        .run(() => octokit.rest.git.deleteRef({ owner, repo, ref: `heads/${branchName}` }))
+        .catch(() => console.warn(`[branch] could not remove ${branchName} after the pull request failed`));
+      throw err;
+    }
 
     return {
       success: true,
@@ -132,12 +141,28 @@ export class GitDataBranchService {
     };
   }
 
+  /**
+   * Deletes a cleanup branch, only while that loses nothing: the branch must still hold exactly the commit OrbitHub
+   * made and its pull request must not be merged. GitHub has no conditional delete, so a push that lands between the
+   * check and the delete cannot be detected.
+   */
   public async rollbackBranch(octokit: Octokit, owner: string, repo: string, branchName: string): Promise<void> {
     this.guard.assertSafeTargetBranch(branchName);
     const short = branchName.replace(/^refs\/heads\//, '');
     if (!/^orbithub\/cleanup-[A-Za-z0-9._-]+$/.test(short) || !PathRules.isSafeRefName(short)) {
       throw new BranchValidationError(['only orbithub/cleanup-* branches can be rolled back']);
     }
+
+    const head = await this.step('getRef', async () => (await octokit.rest.git.getRef({ owner, repo, ref: `heads/${short}` })).data.object.sha);
+    const commit = await this.step('getCommit', async () => (await octokit.rest.git.getCommit({ owner, repo, commit_sha: head })).data);
+    const ours = commit.parents.length === 1 && commit.message.split('\n').includes(`${TREE_MARKER}${commit.tree.sha}`);
+    if (!ours) throw new RollbackNotPossibleError(`${short} has commits that OrbitHub did not create.`);
+
+    const pulls = await this.step('listPulls', async () => (await octokit.rest.pulls.list({ owner, repo, head: `${owner}:${short}`, state: 'all' })).data);
+    if (pulls.some((p) => p.merged_at)) {
+      throw new RollbackNotPossibleError('the pull request is already merged; revert it on GitHub instead.');
+    }
+
     await this.step('deleteRef', async () => {
       await this.throttler.run(() => octokit.rest.git.deleteRef({ owner, repo, ref: `heads/${short}` }));
     });

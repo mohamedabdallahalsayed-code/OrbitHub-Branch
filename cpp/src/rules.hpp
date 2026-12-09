@@ -14,10 +14,10 @@ struct Decision {
     std::unique_ptr<Operation> operation;  // a change to make
     std::string suggestion;                // advice shown to the user, never executed
     std::string ignorePattern;             // line to add to .gitignore
+    std::string warning;                   // why an expected change was not planned
 };
 
-// A FileRule looks at one file and decides what should happen to it.
-// Every kind of file has its own rule class; the classifier tries them one after another.
+// A FileRule looks at one file and decides what should happen to it. Every kind of file has its own class.
 class FileRule {
 public:
     virtual ~FileRule() = default;
@@ -55,32 +55,45 @@ public:
     }
 };
 
-// Images in the root folder go to assets/.
-class AssetRule : public FileRule {
+// A file in the root folder that belongs in a subfolder. Subclasses say which files and which folder.
+class RootFileRule : public FileRule {
 public:
-    bool matches(const TreeEntry& file) const override { return file.path.find('/') == std::string::npos && isImage(file.path); }
+    bool matches(const TreeEntry& file) const override { return file.path.find('/') == std::string::npos && accepts(file.path); }
 
     Decision decide(const TreeEntry& file, const RepoTree& tree) const override {
         Decision d;
-        const std::string target = "assets/" + file.path;
-        if (tree.hasIgnoringCase(target)) return d;  // never overwrite something that is already there
-        d.operation = std::make_unique<MoveOperation>(file.path, target, file.sha, file.mode, "صورة في الجذر / Image in the root folder");
+        const std::string target = tree.folderName(folder());
+        if (file.mode == "120000") {
+            d.warning = file.path + " is a symbolic link and was not moved (its target would break).";
+        } else if (target.empty()) {
+            d.warning = file.path + " was not moved: a file named \"" + folder() + "\" is in the way.";
+        } else if (tree.hasIgnoringCase(target + "/" + file.path)) {
+            d.warning = file.path + " was not moved: " + target + "/" + file.path + " already exists.";
+        } else {
+            d.operation = std::make_unique<MoveOperation>(file.path, target + "/" + file.path, file.sha, file.mode, reason());
+        }
         return d;
     }
+
+protected:
+    virtual bool accepts(const std::string& path) const = 0;
+    virtual std::string folder() const = 0;
+    virtual std::string reason() const = 0;
 };
 
-// PDF, Word, PowerPoint and Markdown files in the root go to docs/ (README, LICENSE and friends stay).
-class DocumentRule : public FileRule {
-public:
-    bool matches(const TreeEntry& file) const override { return file.path.find('/') == std::string::npos && isDocument(file.path); }
+class AssetRule : public RootFileRule {
+protected:
+    bool accepts(const std::string& path) const override { return isImage(path); }
+    std::string folder() const override { return "assets"; }
+    std::string reason() const override { return "صورة في الجذر / Image in the root folder"; }
+};
 
-    Decision decide(const TreeEntry& file, const RepoTree& tree) const override {
-        Decision d;
-        const std::string target = "docs/" + file.path;
-        if (tree.hasIgnoringCase(target)) return d;
-        d.operation = std::make_unique<MoveOperation>(file.path, target, file.sha, file.mode, "مستند في الجذر / Document in the root folder");
-        return d;
-    }
+// README, LICENSE and friends stay in the root.
+class DocumentRule : public RootFileRule {
+protected:
+    bool accepts(const std::string& path) const override { return isDocument(path); }
+    std::string folder() const override { return "docs"; }
+    std::string reason() const override { return "مستند في الجذر / Document in the root folder"; }
 };
 
 // Source code is never moved automatically, moving it could break imports. We only say so.
@@ -105,5 +118,19 @@ inline std::vector<std::unique_ptr<FileRule>> defaultRules() {
     rules.push_back(std::make_unique<CodeRule>());
     return rules;
 }
+
+class FileClassifier {
+public:
+    explicit FileClassifier(std::vector<std::unique_ptr<FileRule>> rules = defaultRules()) : rules_(std::move(rules)) {}
+
+    Decision classify(const TreeEntry& file, const RepoTree& tree) const {
+        for (const auto& rule : rules_)
+            if (rule->matches(file)) return rule->decide(file, tree);
+        return {};
+    }
+
+private:
+    std::vector<std::unique_ptr<FileRule>> rules_;
+};
 
 }  // namespace branch

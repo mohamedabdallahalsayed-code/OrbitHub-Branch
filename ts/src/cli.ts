@@ -21,8 +21,7 @@ async function main(): Promise<void> {
   const octokit = await mod.auth.getInstallationOctokit(owner, repo);
 
   if (values.rollback) {
-    await mod.engine.rollbackBranch(octokit, owner, repo, values.rollback);
-    await mod.audit.logRollback(owner, repo, values.rollback);
+    await mod.workflow.rollback(octokit, owner, repo, values.rollback);
     console.log(`Deleted branch ${values.rollback}`);
     return;
   }
@@ -31,22 +30,14 @@ async function main(): Promise<void> {
   console.log(`\n${owner}/${repo}  base ${plan.baseBranch} @ ${plan.baseSha.slice(0, 7)}  ->  ${plan.proposedBranchName}`);
   console.table(plan.operations.map((o) => ({ type: o.type, path: o.path, from: o.type === 'move' ? o.oldPath : '' })));
   console.log('Summary:', plan.summary);
+  for (const s of plan.suggestions) console.log(`SUGGESTION: ${s.kind} ${s.paths.join(', ')}`);
   for (const w of plan.warnings) console.log('WARNING:', w);
 
   if (!values.execute) {
     console.log('\nPreview only. Add --execute to open a pull request.');
     return;
   }
-  const result = await mod.engine.executePlan(octokit, plan, { expectedBaseSha: plan.baseSha });
-  await mod.audit.logExecution({
-    owner,
-    repo,
-    baseBranch: plan.baseBranch,
-    branchName: result.branchName,
-    prNumber: result.prNumber,
-    prUrl: result.prUrl,
-    summary: { ...plan.summary },
-  });
+  const result = await mod.workflow.execute(octokit, plan, { expectedBaseSha: plan.baseSha });
   console.log(`\nPull request: ${result.prUrl}`);
 }
 

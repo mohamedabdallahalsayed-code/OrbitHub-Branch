@@ -12,7 +12,7 @@ export interface ExecutionResult {
   operationsApplied: number;
 }
 
-export type AuditStatus = 'executed' | 'rolled_back';
+export type AuditStatus = 'executed' | 'failed' | 'rolled_back';
 
 export interface AuditRecord {
   id: string;
@@ -30,11 +30,10 @@ export interface AuditRecord {
 
 export type NewAuditRecord = Omit<AuditRecord, 'id' | 'createdAt'>;
 
-/** Where audit rows are stored. PostgreSQL in production, memory when no database is available. */
+/** Where audit rows are stored: PostgreSQL, or process memory for local runs and tests. */
 export interface IAuditRepository {
   readonly kind: string;
   save(record: NewAuditRecord): Promise<AuditRecord>;
   markRolledBack(owner: string, repo: string, branchName: string): Promise<boolean>;
-  list(owner: string, repo: string): Promise<AuditRecord[]>;
   recent(limit: number): Promise<AuditRecord[]>;
 }

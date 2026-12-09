@@ -1,3 +1,3 @@
 @echo off
-rem Shows the cleanup plan for a messy example repository. Nothing is sent to GitHub.
+rem Shows the cleanup plan for a messy example repository. Nothing is sent to GitHub. Run build.bat first.
 bin\branch.exe examples\messy-repo.json

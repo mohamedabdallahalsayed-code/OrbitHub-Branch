@@ -1,107 +1,106 @@
-![OrbitHub Branch](assets/banner.svg)
-
 # OrbitHub Branch
 
-Cleans up a GitHub repository without touching `main`: images go to `assets/`, documents to `docs/`, committed junk and
-`.env` files are deleted, README links are fixed, a README and `.gitignore` are created if missing. Source code is never
-moved, only suggested. Everything lands on a separate `orbithub/*` branch and a pull request; the user merges it.
+Tidies a GitHub repository on a separate branch and opens a pull request. `main` is never written; the owner decides
+whether to merge.
 
-It follows the team workflow **Fetch (TypeScript) -> Think (C++) -> Show**:
+- Images in the root move to `assets/`, documents to `docs/`.
+- Committed junk (`*.log`, `*.tmp`, `node_modules/`, ...) and `.env` files are deleted.
+- Relative links in `README.md` and HTML files follow the moved files.
+- A missing `README.md` or `.gitignore` is created; an existing `.gitignore` is only appended to.
+- Source code is never moved, only suggested.
+
+## Architecture
+
+| Part | Language | Responsibility |
+| --- | --- | --- |
+| `cpp/` | C++17, no dependencies | Decides. `analyze(json) -> json`, no network, no clock, no randomness. |
+| `ts/` | TypeScript, Node 20+ | Fetches from GitHub, calls the core, executes the approved plan, records it. |
+
+Flow: fetch tree, plan (C++), preview, user confirms, guard, blobs, tree, commit, branch, pull request, audit record.
+
+## Build and test
+
+C++ (g++ 9 or newer; on Windows MSYS2 UCRT64):
 
 ```
-OrbitHub-Branch/
-  cpp/   the "Think" part. Pure C++17, no dependencies: analyze(json) -> json.  This is where the OOP is.
-  ts/    the "Fetch" and "Execute" part: GitHub App login, reads the repo, calls cpp/bin/branch.exe,
-         writes the result to GitHub (blobs, tree, commit, branch, pull request), audit log, API handlers.
+cpp\build.bat          Windows: bin\branch.exe, then the tests
+sh cpp/build.sh        Linux, macOS, Git Bash: bin/branch, then the tests
+cpp\run-demo.bat       Windows: plan for cpp\examples\messy-repo.json
 ```
 
-## Run
+TypeScript (build the C++ core first, or the integration tests are skipped):
 
-**C++ (needs g++, e.g. MSYS2 UCRT64)**
-```
-cd cpp
-build.bat        builds binranch.exe and runs the 18 tests
-run-demo.bat     prints a cleanup plan for examples\messy-repo.json (works without a compiler, branch.exe is included)
-```
-
-**TypeScript (Node 20+)**
 ```
 cd ts
-npm install
-npm test                                   41 tests (GitHub is mocked; the real C++ core is used if cppinranch.exe exists)
-copy .env.example .env                     then fill in GITHUB_APP_ID and the private key (never commit it)
-npm run cli -- <owner> <repo>              preview (read only)
-npm run cli -- <owner> <repo> --execute    create the branch and the pull request
-npm run cli -- <owner> <repo> --rollback orbithub/cleanup-...
-```
-The GitHub App must be installed on the repository. `DATABASE_URL` is optional (PostgreSQL audit log; memory is used without it).
-`ts/api/branch/*.ts` are Vercel-style handlers: `preview`, `execute`, `rollback`, `logs`.
-
-## How the two parts talk
-
-`ts` sends the file list of the repository to `cpp/bin/branch.exe` as JSON and gets the plan back, validated against
-`ts/src/modules/branch/core/contract.ts` (Zod). If the core needs the text of the README or `.gitignore` it answers
-`needs_files`, `ts` fetches those files and asks again. `ts` never decides what to change; it only fetches and executes.
-Before writing, `ts` runs its own guard again (main/master, only `orbithub/*`, nothing in `.github/`, no code moves),
-checks that the base branch did not move since the preview (`expectedBaseSha`), and spaces its GitHub calls out (`WriteThrottler`).
-
-## Input and output
-
-Request (see `examples/messy-repo.json`): `owner`, `repo`, `baseBranch`, `baseSha`, `uniqueId`, `now`, `tree[]`
-(`path`, `type`, `sha`, `mode`, `size`), optional `files` (text of `README.md`, root `*.html`, `.gitignore`),
-optional `options.exclude` (keys of changes the user unchecked, e.g. `move:docs/a.pdf`).
-
-Answers (always JSON, the program never crashes on bad input):
-- `{"status":"ok","plan":{...}}`: `proposedBranchName`, `operations[]` (`move`, `delete`, `update`, `create`),
-  `suggestions[]`, `warnings[]`, `executable`, `blockers[]`, `summary`.
-- `{"status":"needs_files","paths":[...]}`: send these file contents in `files` and ask again.
-- `{"status":"error","error":{"code","message","httpStatus"}}`.
-
-A second action, `{"action":"guard","targetBranch":"...","operations":[...]}`, runs the safety rules alone. Call it right before writing.
-
-Safety rules: only `orbithub/*` branches, never `main`/`master`; nothing inside `.github/`; code files are never moved;
-only junk and committed `.env` files can be deleted (the plan warns to revoke the keys, they stay in git history);
-secret files are never read or written; a truncated tree or an empty plan cannot be executed.
-
-## The OOP in this project (how it is used)
-
-**1. Inheritance and polymorphism: `Operation` (src/operations.hpp)**
-`Operation` is an abstract class with `apply()` and `toJson()`. `MoveOperation`, `DeleteOperation`, `CreateOperation` and
-`UpdateOperation` each implement them differently. The planner keeps a `vector<unique_ptr<Operation>>` and calls
-`op->apply(tree)` without knowing which kind it holds. That is polymorphism, and it is also what makes the dry run work:
-every operation is applied to a copy of the repository in memory.
-
-**2. Polymorphism again: `FileRule` (src/rules.hpp)**
-One class per kind of file: `SecretRule`, `JunkRule`, `AssetRule`, `DocumentRule`, `CodeRule`. Each one answers `matches(file)` and
-`decide(file)`. The planner loops over the rules and the first match wins. To support a new kind of file you add a class
-and do not touch the planner.
-
-**3. Encapsulation: `RepoTree` (src/repo_tree.hpp)**
-The map of files is private. The only way to change it is `add()` and `remove()`, and both throw if the change makes no sense
-(adding something that exists, removing something missing). Nothing outside can put the tree in a bad state.
-
-**4. Exception hierarchy: `BranchError` (src/errors.hpp)**
-`InvalidInputError`, `ProtectedBranchError`, `ProtectedPathError` and `UnsafeOperationError` all derive from `BranchError`,
-so `analyze()` catches one base type and turns any of them into a JSON error with its code and HTTP status.
-
-**5. Composition: `Planner` and `Guard`**
-`Planner` owns a list of rules and a `Guard`, and builds the plan by asking them. Each class has one job:
-rules decide, operations act, the guard vetoes, the planner coordinates. The rules are passed into the planner's
-constructor, so tests (or a future feature) can give it different ones.
-
-
-## Files
-
-```
-cpp/src/operations.hpp   Operation and its four subclasses      cpp/src/rules.hpp    FileRule and its five subclasses
-cpp/src/repo_tree.hpp    RepoTree                               cpp/src/guard.hpp    Guard
-cpp/src/planner.*        Planner                                cpp/src/errors.hpp   exception classes
-cpp/src/analyze.*        JSON in, JSON out                      cpp/src/main.cpp     command line
-cpp/tests/tests.cpp      18 tests                               cpp/examples/        sample request and its plan
-ts/src/modules/branch/   auth, core client, plan service, engine (GitDataBranchService), guard, audit log
-ts/tests/                41 tests
+npm ci
+npm run build          type check
+npm test               GitHub is mocked, the C++ core is real
 ```
 
-## Not done
-Login for the users of the site (the handlers trust `actorId` from the request), the WebAssembly build of the core
-(the code is plain C++17 and should compile with Emscripten, but that was not tried), and a run of `--execute` against a real repository.
+## Configure and run
+
+Copy `ts/.env.example` to `ts/.env` and set `GITHUB_APP_ID` and the private key. Never commit either file.
+The GitHub App needs Contents and Pull requests (read and write) and must be installed on the repository.
+Each token it requests covers that one repository and those two permissions.
+
+```
+npm run cli -- <owner> <repo>                                  preview, reads only
+npm run cli -- <owner> <repo> --execute                        branch and pull request
+npm run cli -- <owner> <repo> --rollback orbithub/cleanup-...  delete a cleanup branch
+```
+
+`ts/api/branch/` holds Vercel-style handlers:
+
+| Handler | Input |
+| --- | --- |
+| `POST preview` | `owner`, `repo`, `baseBranch?` |
+| `POST execute` | `owner`, `repo`, `expectedBaseSha` (from the preview), `baseBranch?`, `exclude?`, `actorId?` |
+| `POST rollback` | `owner`, `repo`, `branchName` |
+| `GET logs` | `limit?` |
+
+## Security
+
+**The handlers have no authentication or authorization.** Whoever can call them can open or delete cleanup branches
+in any repository where the app is installed, and `logs` returns records of all repositories. `actorId` is not verified.
+Deploy them only behind a layer that signs the user in and checks their access to the repository.
+
+What is enforced, in both C++ and TypeScript where it applies:
+
+- Only `orbithub/*` branches are written. Never `main` or `master`, never a force update.
+- Nothing under `.github/` or `.git/`. Secret files are never read or written.
+- Only junk and committed `.env` files can be deleted. Deleting does not remove them from git history: revoke the keys.
+- Execution is refused if the base branch moved since the preview, and the plan is rebuilt on the server.
+- Rollback is refused once the branch has other commits or its pull request is merged. GitHub offers no conditional
+  delete, so a push during the check itself cannot be detected.
+
+## Audit log
+
+PostgreSQL when `DATABASE_URL` is set (the table is created on start). Without it, records live in memory and are lost
+on exit. With `AUDIT_REQUIRED=true` or `NODE_ENV=production` the module refuses to start without PostgreSQL.
+A pull request that was created is still reported if writing its record fails (`audited: false`).
+
+## Core contract
+
+Request: see `cpp/examples/messy-repo.json`; the answer to it is `messy-repo.plan.json`. Answers are `ok` (with a
+`plan`), `needs_files` (send the listed file contents and ask again) or `error` (`code`, `message`, `httpStatus`).
+The action `guard` checks a branch name and a list of operations on their own. `ts/src/modules/branch/core/contract.ts`
+validates every answer.
+
+## Design
+
+| Pattern | Where |
+| --- | --- |
+| Command | `Operation`, with `MoveOperation`, `DeleteOperation`, `CreateOperation`, `UpdateOperation` (`operations.hpp`) |
+| Strategy | `FileRule` classes used by `FileClassifier` (`rules.hpp`); `IgnoreStrategy` classes used by `GitignoreGenerator` (`gitignore.hpp`) |
+| Encapsulation | `RepoTree`, the in-memory copy the dry run changes (`repo_tree.hpp`) |
+| Coordination | `OrganizerPlanner` (`organizer_planner.cpp`), `LinkChecker` (`link_checker.cpp`), `Guard` (`guard.hpp`) |
+| Exceptions | `BranchError` and its subclasses (`errors.hpp`), `BranchModuleError` in TypeScript |
+
+## Limits
+
+- `--execute` and rollback have been tested with a mocked GitHub only. The preview has been run against a real repository.
+- The PostgreSQL store has not been run against a real database.
+- WebAssembly: `cpp/build-wasm.sh` is provided but has not been run (no Emscripten here), and `ts` has no WASM client.
+- Relative links inside moved Markdown files are not rewritten; the plan warns about each one.
+- HTML `srcset` and CSS `url()` references are not rewritten.
+- Up to 50 README/HTML files of 512 KB or less are checked for links.

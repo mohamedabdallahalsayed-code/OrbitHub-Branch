@@ -1,7 +1,7 @@
 #include "analyze.hpp"
 
 #include "json.hpp"
-#include "planner.hpp"
+#include "organizer_planner.hpp"
 
 namespace branch {
 
@@ -26,7 +26,7 @@ PlanRequest readRequest(const Json& json) {
     r.baseSha = needString(json, "baseSha", 64);
     r.uniqueId = needString(json, "uniqueId", 16);
     if (!need(json, "now").isNumber()) throw InvalidInputError("\"now\" must be a number");
-    r.now = static_cast<long long>(need(json, "now").asNumber());
+    r.now = need(json, "now").intOr(0);
     r.truncated = json.at("truncated").boolOr(false);
 
     const Json& tree = need(json, "tree");
@@ -127,7 +127,7 @@ std::unique_ptr<Operation> readOperation(const Json& json) {
     if (type == "move") return std::make_unique<MoveOperation>(needString(json, "oldPath", 1024), path, json.at("sha").stringOr(""), mode, reason);
     if (type == "delete") return std::make_unique<DeleteOperation>(path, json.at("sha").stringOr(""), json.at("sensitive").boolOr(false), reason);
     if (type == "create") return std::make_unique<CreateOperation>(path, needString(json, "content", 8 * 1024 * 1024), reason, mode);
-    if (type == "update") return std::make_unique<UpdateOperation>(path, json.at("before").stringOr(""), needString(json, "content", 8 * 1024 * 1024), reason);
+    if (type == "update") return std::make_unique<UpdateOperation>(path, json.at("before").stringOr(""), needString(json, "content", 8 * 1024 * 1024), reason, mode);
     throw InvalidInputError("unknown operation type: " + type);
 }
 
@@ -160,6 +160,7 @@ std::string analyze(const std::string& jsonText) {
         if (action == "guard") {
             Guard guard;
             guard.checkBranch(needString(input, "targetBranch", 255));
+            if (input.at("force").boolOr(false)) throw ForceUpdateError();
             const Json& list = need(input, "operations");
             if (!list.isArray() || list.size() > 6000) throw InvalidInputError("\"operations\" must be an array of at most 6000 items");
             std::vector<std::unique_ptr<Operation>> operations;
@@ -171,7 +172,7 @@ std::string analyze(const std::string& jsonText) {
 
         try {
             Json out = envelope("ok");
-            out.set("plan", toJson(Planner().plan(readRequest(input))));
+            out.set("plan", toJson(OrganizerPlanner().plan(readRequest(input))));
             return out.dump();
         } catch (const NeedsFilesError& e) {
             Json out = envelope("needs_files");

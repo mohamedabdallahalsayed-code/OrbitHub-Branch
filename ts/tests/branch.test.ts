@@ -1,18 +1,24 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import type { Octokit } from '@octokit/rest';
 import { AuditLoggerService, InMemoryAuditRepository } from '../src/modules/branch/audit/AuditLoggerService.js';
+import { GitHubAppAuthService } from '../src/modules/branch/auth/GitHubAppAuthService.js';
+import { BranchWorkflow } from '../src/modules/branch/BranchWorkflow.js';
 import { CoreProcessClient, type ICore } from '../src/modules/branch/core/CoreClient.js';
 import type { AnalyzeResponse, Plan } from '../src/modules/branch/core/contract.js';
 import { GitDataBranchService } from '../src/modules/branch/engine/GitDataBranchService.js';
 import { WriteThrottler } from '../src/modules/branch/engine/WriteThrottler.js';
 import {
+  AuditUnavailableError,
   BranchValidationError,
   CoreRejectedError,
   ForceUpdateError,
+  GitHubApiExecutionError,
   PlanNotExecutableError,
   ProtectedBranchError,
   ProtectedPathError,
+  RollbackNotPossibleError,
   StaleBaseError,
   UnsafeCodeMoveError,
   UnsafeDeleteError,
@@ -26,7 +32,7 @@ const fastThrottle = () => new WriteThrottler({ minIntervalMs: 0, sleep: async (
 
 const move = (from: string, to: string, mode = '100644'): BranchOperation => ({ key: `move:${to}`, type: 'move', path: to, oldPath: from, sha: `sha-${from}`, mode, reason: 'r' });
 const create = (path: string, content = 'x', mode = '100644'): BranchOperation => ({ key: `create:${path}`, type: 'create', path, content, mode, reason: 'r' });
-const update = (path: string): BranchOperation => ({ key: `update:${path}`, type: 'update', path, before: 'a', content: 'b', reason: 'r' });
+const update = (path: string, mode = '100644'): BranchOperation => ({ key: `update:${path}`, type: 'update', path, mode, before: 'a', content: 'b', reason: 'r' });
 const remove = (path: string, sensitive = false): BranchOperation => ({ key: `delete:${path}`, type: 'delete', path, sha: `sha-${path}`, sensitive, reason: 'r' });
 
 const emptySummary = { createdCount: 0, movedCount: 0, updatedCount: 0, deletedCount: 0, gitignoreEntriesCount: 0, keptInPlaceCount: 0, suggestionCount: 0 };
@@ -57,8 +63,12 @@ function mockOctokit() {
     createCommit: vi.fn(async () => (calls.push('createCommit'), { data: { sha: 'commit1' } })),
     createRef: vi.fn(async () => (calls.push('createRef'), { data: {} })),
     deleteRef: vi.fn(async () => (calls.push('deleteRef'), { data: {} })),
+    getCommit: vi.fn(async () => ({ data: { message: 'chore\n\nOrbitHub-Tree: tree1', tree: { sha: 'tree1' }, parents: [{ sha: 'base123' }] } })),
   };
-  const pulls = { create: vi.fn(async () => (calls.push('createPull'), { data: { number: 7, html_url: 'https://github.com/o/r/pull/7' } })) };
+  const pulls = {
+    create: vi.fn(async () => (calls.push('createPull'), { data: { number: 7, html_url: 'https://github.com/o/r/pull/7' } })),
+    list: vi.fn(async () => ({ data: [] as Array<{ merged_at: string | null }> })),
+  };
   return { octokit: { rest: { git, pulls } } as unknown as Octokit, git, pulls, calls };
 }
 
@@ -193,6 +203,104 @@ describe('GitDataBranchService', () => {
   });
 });
 
+// ============================================================ failure and rollback safety
+
+describe('rollback and partial failure', () => {
+  const branch = 'orbithub/cleanup-20261124-ab12cd34ef';
+  const engine = () => new GitDataBranchService(guard, fastThrottle());
+
+  it('refuses to delete a branch that holds someone else\'s commit', async () => {
+    for (const commit of [
+      { message: 'my own work', tree: { sha: 'tree1' }, parents: [{ sha: 'a' }] },
+      { message: 'amended\n\nOrbitHub-Tree: tree1', tree: { sha: 'tree2' }, parents: [{ sha: 'a' }] },
+      { message: 'merge\n\nOrbitHub-Tree: tree1', tree: { sha: 'tree1' }, parents: [{ sha: 'a' }, { sha: 'b' }] },
+    ]) {
+      const { octokit, git } = mockOctokit();
+      git.getCommit.mockResolvedValueOnce({ data: commit });
+      await expect(engine().rollbackBranch(octokit, 'o', 'r', branch)).rejects.toThrow(RollbackNotPossibleError);
+      expect(git.deleteRef).not.toHaveBeenCalled();
+    }
+  });
+
+  it('refuses after the pull request was merged, and when the branch is gone', async () => {
+    const merged = mockOctokit();
+    merged.pulls.list.mockResolvedValueOnce({ data: [{ merged_at: '2026-01-01T00:00:00Z' }] });
+    await expect(engine().rollbackBranch(merged.octokit, 'o', 'r', branch)).rejects.toThrow(RollbackNotPossibleError);
+    expect(merged.git.deleteRef).not.toHaveBeenCalled();
+
+    const gone = mockOctokit();
+    gone.git.getRef.mockRejectedValueOnce(Object.assign(new Error('Not Found'), { status: 404 }));
+    await expect(engine().rollbackBranch(gone.octokit, 'o', 'r', branch)).rejects.toThrow(GitHubApiExecutionError);
+    expect(gone.git.deleteRef).not.toHaveBeenCalled();
+  });
+
+  it('removes the new branch when the pull request cannot be opened', async () => {
+    const { octokit, git, pulls } = mockOctokit();
+    pulls.create.mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 500 }));
+    await expect(engine().executePlan(octokit, plan)).rejects.toThrow(GitHubApiExecutionError);
+    expect(git.deleteRef).toHaveBeenCalledWith({ owner: 'o', repo: 'r', ref: 'heads/orbithub/cleanup-20261124-k3x9a2' });
+  });
+
+  it('a commit made by executePlan is accepted by rollback', async () => {
+    const { octokit, git } = mockOctokit();
+    await engine().executePlan(octokit, plan);
+    const sent = (git.createCommit.mock.calls[0] as unknown as [{ message: string }])[0];
+    git.getCommit.mockResolvedValueOnce({ data: { message: sent.message, tree: { sha: 'tree1' }, parents: [{ sha: 'base123' }] } });
+    await engine().rollbackBranch(octokit, 'o', 'r', branch);
+    expect(git.deleteRef).toHaveBeenCalledOnce();
+  });
+
+  it('an updated file keeps its mode', async () => {
+    const { octokit, git } = mockOctokit();
+    await engine().executePlan(octokit, makePlan([update('README.md', '100755')]));
+    expect((git.createTree.mock.calls[0] as unknown as [{ tree: unknown[] }])[0].tree).toEqual([{ path: 'README.md', mode: '100755', type: 'blob', sha: 'blob1' }]);
+  });
+
+  it('refuses two operations on the same source and any write into .git', () => {
+    expect(() => guard.assertSafeOperations([move('a.png', 'assets/a.png'), move('a.png', 'docs/a.png')])).toThrow(BranchValidationError);
+    expect(() => guard.assertSafeOperations([create('.git/config')])).toThrow(BranchValidationError);
+    expect(() => guard.assertSafeOperations([remove('.env.sample', true)])).toThrow(UnsafeDeleteError);
+  });
+});
+
+// ============================================================ BranchWorkflow
+
+describe('BranchWorkflow', () => {
+  const workflow = (audit: AuditLoggerService) => new BranchWorkflow(new GitDataBranchService(guard, fastThrottle()), audit);
+
+  it('records success and failure', async () => {
+    const audit = new AuditLoggerService(new InMemoryAuditRepository());
+    const ok = await workflow(audit).execute(mockOctokit().octokit, plan, { expectedBaseSha: 'base123', actorId: 'u1' });
+    expect(ok.audited).toBe(true);
+    await expect(workflow(audit).execute(mockOctokit().octokit, plan, { expectedBaseSha: 'deadbee' })).rejects.toThrow(StaleBaseError);
+    const rows = await audit.getRecentLogs();
+    expect(rows.map((r) => r.status).sort()).toEqual(['executed', 'failed']);
+    expect(rows.find((r) => r.status === 'failed')?.operationsSummary).toMatchObject({ error: 'BASE_CHANGED' });
+  });
+
+  it('still reports a created pull request when the database fails afterwards', async () => {
+    const broken = new InMemoryAuditRepository();
+    broken.save = async () => Promise.reject(new Error('db down'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const result = await workflow(new AuditLoggerService(broken)).execute(mockOctokit().octokit, plan, { expectedBaseSha: 'base123' });
+    expect(result).toMatchObject({ prNumber: 7, audited: false });
+    error.mockRestore();
+  });
+});
+
+// ============================================================ GitHub App authentication
+
+describe('GitHubAppAuthService', () => {
+  it('asks for a token limited to one repository and two permissions', async () => {
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+    const auth = new GitHubAppAuthService({ appId: '1', privateKey });
+    const request = vi.fn(async (route: string, _parameters: unknown) => ({ data: route.startsWith('GET') ? { id: 42 } : { token: 't' } }));
+    (auth as unknown as { app: { octokit: { request: unknown } } }).app.octokit.request = request;
+    await auth.getInstallationOctokit('o', 'r');
+    expect(request.mock.calls[1]?.[1]).toEqual({ installation_id: 42, repositories: ['r'], permissions: { contents: 'write', pull_requests: 'write' } });
+  });
+});
+
 // ============================================================ WriteThrottler
 
 describe('WriteThrottler', () => {
@@ -281,9 +389,10 @@ describe('PlanService', () => {
 // ============================================================ the real C++ core
 
 const coreExe = new CoreProcessClient();
-const coreBuilt = existsSync(new URL('../../cpp/bin/branch.exe', import.meta.url));
+const binary = process.platform === 'win32' ? 'branch.exe' : 'branch';
+const coreBuilt = existsSync(new URL(`../../cpp/bin/${binary}`, import.meta.url));
 
-describe.skipIf(!coreBuilt)('real C++ core (cpp/bin/branch.exe)', () => {
+describe.skipIf(!coreBuilt)('real C++ core (cpp/bin)', () => {
   const request = {
     action: 'plan',
     owner: 'o',
@@ -319,6 +428,18 @@ describe.skipIf(!coreBuilt)('real C++ core (cpp/bin/branch.exe)', () => {
     expect(bad).toMatchObject({ status: 'error', error: { code: 'VALIDATION_ERROR' } });
   });
 
+  it('rewrites links and both guards agree on hostile operations', async () => {
+    const tree = [...request.tree, { path: 'README.md', type: 'blob', sha: 'a5', mode: '100644', size: 10 }];
+    const answer = await coreExe.analyze({ ...request, tree, files: { 'README.md': '![l](logo.png)' } });
+    if (answer.status !== 'ok' || !answer.plan) throw new Error('no plan');
+    expect(answer.plan.operations.find((o) => o.key === 'update:README.md')).toMatchObject({ content: '![l](assets/logo.png)', mode: '100644' });
+
+    for (const op of [create('.git/config'), create('../x'), create('.env', 'S=1'), remove('README.md'), move('a.ts', 'src/a.ts'), create('.GITHUB/x')]) {
+      expect(() => guard.assertSafeOperations([op])).toThrow();
+      expect(await coreExe.analyze({ action: 'guard', targetBranch: 'orbithub/x', operations: [op] })).toMatchObject({ status: 'error' });
+    }
+  });
+
   it('the core guard action refuses main and .github', async () => {
     expect(await coreExe.analyze({ action: 'guard', targetBranch: 'main', operations: [] })).toMatchObject({ status: 'error', error: { code: 'PROTECTED_BRANCH' } });
     expect(await coreExe.analyze({ action: 'guard', targetBranch: 'orbithub/x', operations: [{ type: 'create', path: '.github/a.yml', content: 'x' }] })).toMatchObject({ error: { code: 'PROTECTED_PATH' } });
@@ -330,16 +451,21 @@ describe.skipIf(!coreBuilt)('real C++ core (cpp/bin/branch.exe)', () => {
 describe('AuditLoggerService', () => {
   it('records executions, marks rollbacks and lists recent rows', async () => {
     const svc = new AuditLoggerService(new InMemoryAuditRepository());
-    await svc.logExecution({ owner: 'o', repo: 'r', baseBranch: 'main', branchName: 'orbithub/x', prNumber: 1, prUrl: 'u', summary: { movedCount: 1 } });
+    await svc.logExecution({ owner: 'o', repo: 'r', baseBranch: 'main', branchName: 'orbithub/x', status: 'executed', prNumber: 1, prUrl: 'u', summary: { movedCount: 1 } });
     expect(await svc.logRollback('o', 'r', 'orbithub/x')).toBe(true);
     const rows = await svc.getRecentLogs(5);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.status).toBe('rolled_back');
   });
 
+  it('refuses to start without a database when one is required', async () => {
+    await expect(AuditLoggerService.create({ required: true })).rejects.toThrow(AuditUnavailableError);
+    await expect(AuditLoggerService.create({ databaseUrl: 'postgresql://x:y@127.0.0.1:1/none', required: true })).rejects.toThrow(AuditUnavailableError);
+  });
+
   it('falls back to memory when no database is configured', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    expect((await AuditLoggerService.create('')).storageKind).toBe('memory');
+    expect((await AuditLoggerService.create({})).storageKind).toBe('memory');
     warn.mockRestore();
   });
 });

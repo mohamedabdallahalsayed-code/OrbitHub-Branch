@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "gitignore.hpp"
 #include "guard.hpp"
 #include "operations.hpp"
 #include "repo_tree.hpp"
@@ -19,7 +20,7 @@ struct PlanRequest {
     long long now = 0;                             // unix time in seconds
     std::vector<TreeEntry> tree;
     bool truncated = false;                        // GitHub cut the tree because it was too big
-    std::map<std::string, std::string> files;      // text of README.md, *.html and .gitignore when they exist
+    std::map<std::string, std::string> files;      // the file contents the planner asked for
     std::vector<std::string> exclude;              // operation keys the user unchecked, e.g. "move:docs/a.pdf"
 };
 
@@ -42,16 +43,17 @@ struct Plan {
 };
 
 // Builds a cleanup plan. It only reads the request and returns a plan: no network, no files.
-class Planner {
+class OrganizerPlanner {
 public:
-    explicit Planner(std::vector<std::unique_ptr<FileRule>> rules = defaultRules()) : rules_(std::move(rules)) {}
+    explicit OrganizerPlanner(FileClassifier classifier = FileClassifier()) : classifier_(std::move(classifier)) {}
 
     // Throws NeedsFilesError if some file contents are missing, and a BranchError for bad input.
     Plan plan(const PlanRequest& request) const;
 
 private:
+    FileClassifier classifier_;
+    GitignoreGenerator gitignore_;
     Guard guard_;
-    std::vector<std::unique_ptr<FileRule>> rules_;
 };
 
 }  // namespace branch

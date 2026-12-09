@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Octokit } from '@octokit/rest';
 import type { ICore } from '../core/CoreClient.js';
-import type { Plan } from '../core/contract.js';
+import type { CoreRequest, Plan } from '../core/contract.js';
 import { BranchValidationError, CoreRejectedError, GitHubApiExecutionError } from '../errors/BranchErrors.js';
 import { PathRules } from '../guards/PathRules.js';
 
@@ -34,7 +34,7 @@ export class PlanService {
       return data.object.sha;
     });
     const { tree, truncated } = await this.read('getTree', async () => {
-      const { data } = await octokit.rest.git.getTree({ owner, repo, tree_sha: baseBranch, recursive: 'true' });
+      const { data } = await octokit.rest.git.getTree({ owner, repo, tree_sha: baseSha, recursive: 'true' });
       return { tree: data.tree, truncated: Boolean(data.truncated) };
     });
 
@@ -49,7 +49,7 @@ export class PlanService {
 
     // The core asks for the file contents it needs (README, html, .gitignore). Normally one round is enough.
     for (let round = 0; round < 3; round += 1) {
-      const answer = await this.core.analyze({
+      const coreRequest: CoreRequest = {
         action: 'plan',
         owner,
         repo,
@@ -61,7 +61,8 @@ export class PlanService {
         tree: entries,
         files,
         options: { exclude: request.exclude ?? [] },
-      });
+      };
+      const answer = await this.core.analyze(coreRequest);
 
       if (answer.status === 'error') throw new CoreRejectedError(answer.error.code, answer.error.httpStatus, answer.error.message);
       if (answer.status === 'ok' && answer.plan) return answer.plan;

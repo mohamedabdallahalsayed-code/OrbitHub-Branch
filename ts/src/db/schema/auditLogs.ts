@@ -10,6 +10,6 @@ export const branchAuditLogs = pgTable('branch_audit_logs', {
   prNumber: integer('pr_number'),
   prUrl: text('pr_url'),
   operationsSummary: jsonb('operations_summary').notNull(),
-  status: text('status', { enum: ['executed', 'rolled_back'] }).notNull(),
+  status: text('status', { enum: ['executed', 'failed', 'rolled_back'] }).notNull(),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 });

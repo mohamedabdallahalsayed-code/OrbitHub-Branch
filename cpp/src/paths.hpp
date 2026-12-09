@@ -45,7 +45,7 @@ inline bool isValidPath(const std::string& path) {
     for (unsigned char c : path)
         if (c < 0x20 || c == 0x7f || c == '\\') return false;
     for (const auto& part : splitPath(path))
-        if (part.empty() || part == "." || part == "..") return false;
+        if (part.empty() || part == "." || part == ".." || toLower(part) == ".git") return false;
     return true;
 }
 
@@ -111,12 +111,14 @@ inline bool isSensitive(const std::string& path) {
     return name == "id_rsa" || name == "id_dsa" || name == "id_ecdsa" || name == "id_ed25519" || name == "credentials" || name == "credentials.json";
 }
 
-// ".env" or ".env.*" for a committed environment file, "" otherwise (.env.example is fine to keep).
+// ".env" or ".env.*" for a committed environment file, "" otherwise. Templates are meant to be committed.
 inline std::string envPattern(const std::string& path) {
     const std::string name = baseName(path);
     if (name == ".env") return ".env";
-    if (startsWith(name, ".env.")) return name == ".env.example" ? "" : ".env.*";
-    return "";
+    if (!startsWith(name, ".env.")) return "";
+    for (const char* templateEnding : {".example", ".sample", ".template", ".dist"})
+        if (endsWith(name, templateEnding)) return "";
+    return ".env.*";
 }
 
 // The .gitignore line that covers a junk file, "" if the file is not junk.

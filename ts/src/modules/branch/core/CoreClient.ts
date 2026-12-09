@@ -1,14 +1,16 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { AnalyzeResponse } from './contract.js';
+import { AnalyzeResponse, type CoreRequest } from './contract.js';
 import { CoreUnavailableError } from '../errors/BranchErrors.js';
 
 /** The C++ core as the rest of the code sees it: JSON in, validated JSON out. */
 export interface ICore {
-  analyze(request: unknown): Promise<AnalyzeResponse>;
+  analyze(request: CoreRequest | Record<string, unknown>): Promise<AnalyzeResponse>;
 }
 
-/** Runs cpp/bin/branch.exe for every call. Later this can be replaced by a WebAssembly client with the same interface. */
+const BINARY = process.platform === 'win32' ? 'branch.exe' : 'branch';
+
+/** Runs the native core (cpp/bin) once per call. A WebAssembly client can replace it behind ICore. */
 export class CoreProcessClient implements ICore {
   private readonly executable: string;
 
@@ -19,23 +21,24 @@ export class CoreProcessClient implements ICore {
     this.executable =
       executable ??
       process.env.BRANCH_CORE_PATH ??
-      fileURLToPath(new URL('../../../../../cpp/bin/branch.exe', import.meta.url));
+      fileURLToPath(new URL(`../../../../../cpp/bin/${BINARY}`, import.meta.url));
   }
 
-  public analyze(request: unknown): Promise<AnalyzeResponse> {
+  public analyze(request: CoreRequest | Record<string, unknown>): Promise<AnalyzeResponse> {
     return new Promise((resolve, reject) => {
-      const child = spawn(this.executable, ['-', '--json'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      const child = spawn(this.executable, ['-', '--json'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
       const chunks: Buffer[] = [];
       let finished = false;
       const fail = (detail: string): void => {
         if (finished) return;
         finished = true;
+        clearTimeout(timer);
         child.kill();
         reject(new CoreUnavailableError(detail));
       };
       const timer = setTimeout(() => fail('timed out'), this.timeoutMs);
 
-      child.stdout.on('data', (c: Buffer) => chunks.push(c));
+      child.stdout?.on('data', (c: Buffer) => chunks.push(c));
       child.on('error', () => fail('cannot start the core executable'));
       child.on('close', () => {
         clearTimeout(timer);
@@ -47,8 +50,8 @@ export class CoreProcessClient implements ICore {
           reject(new CoreUnavailableError('the answer does not match the contract'));
         }
       });
-      child.stdin.on('error', () => undefined); // the process may exit before reading everything
-      child.stdin.end(JSON.stringify(request));
+      child.stdin?.on('error', () => undefined); // the process may exit before reading everything
+      child.stdin?.end(JSON.stringify(request));
     });
   }
 }

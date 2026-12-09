@@ -1,7 +1,4 @@
-/**
- * Pure path / name rules shared by the guard, the organizer and the planner (single source of truth).
- * Mirrors core-cpp/PathRules so both implementations agree.
- */
+/** Path and name rules used by the guard. They repeat the rules of the C++ core (cpp/src/paths.hpp) and must stay equal. */
 export class PathRules {
   /** Relative path with no "." / ".." segments, no empty segments, no backslashes or control characters. */
   public static isValidRepoPath(path: string): boolean {
@@ -9,7 +6,7 @@ export class PathRules {
     if (path.startsWith('/') || path.endsWith('/')) return false;
     // eslint-disable-next-line no-control-regex
     if (/[\\\u0000-\u001f\u007f]/.test(path)) return false;
-    return path.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
+    return path.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..' && seg.toLowerCase() !== '.git');
   }
 
   /** Root directory .github, case-insensitive, also written as "./.github/x" or "/.github/x". */
@@ -42,11 +39,11 @@ export class PathRules {
     return ['id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'credentials', 'credentials.json'].includes(last);
   }
 
-  /** Committed .env (not .env.example): the gitignore pattern, or null. */
+  /** Committed environment file (templates excluded): the gitignore pattern, or null. */
   public static envPattern(path: string): string | null {
     const name = path.split('/').pop() ?? '';
     if (name === '.env') return '.env';
-    if (name.startsWith('.env.')) return name === '.env.example' ? null : '.env.*';
+    if (name.startsWith('.env.')) return /\.(example|sample|template|dist)$/.test(name) ? null : '.env.*';
     return null;
   }
 

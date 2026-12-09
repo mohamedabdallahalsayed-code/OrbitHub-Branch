@@ -79,7 +79,7 @@ export class BranchSafetyGuard {
 
   public assertSafeOperations(operations: readonly BranchOperation[]): void {
     if (operations.length > BranchSafetyGuard.MAX_OPERATIONS) throw new BranchValidationError(['too many operations']);
-    const targets = new Set<string>();
+    const used = new Set<string>();
 
     for (const op of operations) {
       const touched = op.type === 'move' ? [op.path, op.oldPath] : [op.path];
@@ -99,9 +99,11 @@ export class BranchSafetyGuard {
         if (!committedEnv && !junk) throw new UnsafeDeleteError(op.path);
       }
 
-      const key = op.path.toLowerCase();
-      if (targets.has(key)) throw new BranchValidationError([`two operations target the same path: ${op.path}`]);
-      targets.add(key);
+      for (const p of touched) {
+        const key = p.toLowerCase();
+        if (used.has(key)) throw new BranchValidationError([`two operations use the same path: ${p}`]);
+        used.add(key);
+      }
     }
   }
 

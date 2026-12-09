@@ -286,7 +286,11 @@ bool Json::asBool() const {
     return bool_;
 }
 std::string Json::stringOr(const std::string& fallback) const { return type_ == Type::String ? str_ : fallback; }
-long long Json::intOr(long long fallback) const { return type_ == Type::Number ? static_cast<long long>(num_) : fallback; }
+long long Json::intOr(long long fallback) const {
+    // Converting NaN or a huge double to an integer is undefined behaviour.
+    const bool usable = type_ == Type::Number && std::fabs(num_) < 9e15;
+    return usable ? static_cast<long long>(num_) : fallback;
+}
 bool Json::boolOr(bool fallback) const { return type_ == Type::Bool ? bool_ : fallback; }
 
 bool Json::contains(const std::string& key) const {
