@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+cpp/bin/
+*.exe
+*.o
+*.obj
+.env
+.env.*
+!.env.example
+*.pem
+*.log
+*.zip

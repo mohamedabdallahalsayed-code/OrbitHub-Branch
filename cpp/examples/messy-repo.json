@@ -1,0 +1,25 @@
+{
+  "action": "plan",
+  "owner": "demo-user",
+  "repo": "messy-project",
+  "baseBranch": "main",
+  "baseSha": "f29978d0c1e2a4b8",
+  "uniqueId": "k3x9a2b7",
+  "now": 1795528800,
+  "tree": [
+    { "path": "README.md", "type": "blob", "sha": "a1", "size": 120 },
+    { "path": "logo.png", "type": "blob", "sha": "a2", "size": 5000 },
+    { "path": "report.pdf", "type": "blob", "sha": "a3", "size": 90000 },
+    { "path": "notes.md", "type": "blob", "sha": "a4", "size": 300 },
+    { "path": "index.ts", "type": "blob", "sha": "a5", "size": 800 },
+    { "path": "utils.ts", "type": "blob", "sha": "a6", "size": 400 },
+    { "path": "server.ts", "type": "blob", "sha": "a7", "size": 900 },
+    { "path": "package.json", "type": "blob", "sha": "a8", "size": 250 },
+    { "path": ".env", "type": "blob", "sha": "a9", "size": 60 },
+    { "path": "debug.log", "type": "blob", "sha": "b1", "size": 4000 },
+    { "path": ".github/workflows/ci.yml", "type": "blob", "sha": "b2", "size": 500 }
+  ],
+  "files": {
+    "README.md": "# Messy project\n\n![Logo](./logo.png)\n\nRead the [report](report.pdf).\n"
+  }
+}
