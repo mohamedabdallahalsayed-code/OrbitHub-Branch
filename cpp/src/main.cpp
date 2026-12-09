@@ -90,6 +90,8 @@ int main(int argc, char** argv) {
         text = readAll(file);
     }
 
+    if (text.rfind("\xEF\xBB\xBF", 0) == 0) text.erase(0, 3);  // some Windows editors add a byte order mark
+
     try {
         Json request = Json::parse(text);
         if (request.isObject()) addMissingDefaults(request);

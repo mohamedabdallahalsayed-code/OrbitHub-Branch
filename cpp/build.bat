@@ -1,4 +1,5 @@
 @echo off
+cd /d "%~dp0"
 rem Builds bin\branch.exe and runs the tests. Needs g++ (MSYS2 UCRT64: C:\msys64\ucrt64\bin).
 set PATH=C:\msys64\ucrt64\bin;%PATH%
 if not exist bin mkdir bin

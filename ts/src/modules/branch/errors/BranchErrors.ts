@@ -64,6 +64,13 @@ export class AuditUnavailableError extends BranchModuleError {
   }
 }
 
+/** 500: the server is missing a setting. Messages name the setting, never its value. */
+export class ConfigurationError extends BranchModuleError {
+  constructor(message: string) {
+    super('CONFIGURATION_ERROR', 500, message);
+  }
+}
+
 /** 403: attempt to write to / delete main or master. */
 export class ProtectedBranchError extends BranchModuleError {
   constructor(branchName: string) {

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { App } from '@octokit/app';
 import { Octokit } from '@octokit/rest';
-import { GitHubApiExecutionError } from '../errors/BranchErrors.js';
+import { ConfigurationError, GitHubApiExecutionError } from '../errors/BranchErrors.js';
 
 export interface GitHubAppAuthOptions {
   appId?: string;
@@ -21,7 +21,7 @@ export class GitHubAppAuthService {
   constructor(options: GitHubAppAuthOptions = {}) {
     this.appId = options.appId ?? process.env.GITHUB_APP_ID ?? '';
     if (!this.appId) {
-      throw new Error('GITHUB_APP_ID is not set');
+      throw new ConfigurationError('GITHUB_APP_ID is not set');
     }
     this.privateKey = GitHubAppAuthService.loadPrivateKey(options);
     this.app = new App({
@@ -35,11 +35,15 @@ export class GitHubAppAuthService {
     if (options.privateKey) return options.privateKey.replace(/\\n/g, '\n');
     const path = options.privateKeyPath ?? process.env.GITHUB_PRIVATE_KEY_PATH;
     if (path) {
-      return readFileSync(path, 'utf8');
+      try {
+        return readFileSync(path, 'utf8');
+      } catch {
+        throw new ConfigurationError('The file in GITHUB_PRIVATE_KEY_PATH cannot be read');
+      }
     }
     const inline = process.env.GITHUB_PRIVATE_KEY;
     if (inline) return inline.replace(/\\n/g, '\n');
-    throw new Error('Set GITHUB_PRIVATE_KEY_PATH or GITHUB_PRIVATE_KEY');
+    throw new ConfigurationError('Set GITHUB_PRIVATE_KEY_PATH or GITHUB_PRIVATE_KEY');
   }
 
   /** The token is limited to this one repository and to the two permissions the module needs. */

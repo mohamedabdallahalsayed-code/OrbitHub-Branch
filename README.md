@@ -14,7 +14,7 @@ whether to merge.
 | Part | Language | Responsibility |
 | --- | --- | --- |
 | `cpp/` | C++17, no dependencies | Decides. `analyze(json) -> json`, no network, no clock, no randomness. |
-| `ts/` | TypeScript, Node 20+ | Fetches from GitHub, calls the core, executes the approved plan, records it. |
+| `ts/` | TypeScript, Node 22+ | Fetches from GitHub, calls the core, executes the approved plan, records it. |
 
 Flow: fetch tree, plan (C++), preview, user confirms, guard, blobs, tree, commit, branch, pull request, audit record.
 
@@ -28,7 +28,7 @@ sh cpp/build.sh        Linux, macOS, Git Bash: bin/branch, then the tests
 cpp\run-demo.bat       Windows: plan for cpp\examples\messy-repo.json
 ```
 
-TypeScript (build the C++ core first, or the integration tests are skipped):
+TypeScript (Node 22.12+ or 24+; build the C++ core first, or the integration tests are skipped):
 
 ```
 cd ts
@@ -49,7 +49,7 @@ npm run cli -- <owner> <repo> --execute                        branch and pull r
 npm run cli -- <owner> <repo> --rollback orbithub/cleanup-...  delete a cleanup branch
 ```
 
-`ts/api/branch/` holds Vercel-style handlers:
+`npm run api` serves the handlers of `ts/api/branch/` (Vercel-style) on `127.0.0.1` for local use:
 
 | Handler | Input |
 | --- | --- |
@@ -57,6 +57,11 @@ npm run cli -- <owner> <repo> --rollback orbithub/cleanup-...  delete a cleanup 
 | `POST execute` | `owner`, `repo`, `expectedBaseSha` (from the preview), `baseBranch?`, `exclude?`, `actorId?` |
 | `POST rollback` | `owner`, `repo`, `branchName` |
 | `GET logs` | `limit?` |
+
+## Guides (Arabic)
+
+- [Hands-on testing guide](docs/USER_TESTING_GUIDE_AR.md)
+- [How OOP is used in this project](docs/OOP_GUIDE_AR.md)
 
 ## Security
 

@@ -1,5 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import type { Octokit } from '@octokit/rest';
 import { AuditLoggerService, InMemoryAuditRepository } from '../src/modules/branch/audit/AuditLoggerService.js';
@@ -12,6 +14,7 @@ import { WriteThrottler } from '../src/modules/branch/engine/WriteThrottler.js';
 import {
   AuditUnavailableError,
   BranchValidationError,
+  ConfigurationError,
   CoreRejectedError,
   ForceUpdateError,
   GitHubApiExecutionError,
@@ -25,6 +28,8 @@ import {
 } from '../src/modules/branch/errors/BranchErrors.js';
 import { BranchSafetyGuard } from '../src/modules/branch/guards/BranchSafetyGuard.js';
 import { PlanService } from '../src/modules/branch/planner/PlanService.js';
+import { postHandler } from '../src/modules/branch/http.js';
+import { createLocalServer } from '../src/server.js';
 import type { BranchOperation } from '../src/modules/branch/types/BranchTypes.js';
 
 const guard = new BranchSafetyGuard();
@@ -291,6 +296,11 @@ describe('BranchWorkflow', () => {
 // ============================================================ GitHub App authentication
 
 describe('GitHubAppAuthService', () => {
+  it('names the missing setting', () => {
+    expect(() => new GitHubAppAuthService({ appId: '' })).toThrow(ConfigurationError);
+    expect(() => new GitHubAppAuthService({ appId: '1', privateKeyPath: 'no-such-file.pem' })).toThrow('GITHUB_PRIVATE_KEY_PATH');
+  });
+
   it('asks for a token limited to one repository and two permissions', async () => {
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
     const auth = new GitHubAppAuthService({ appId: '1', privateKey });
@@ -467,5 +477,34 @@ describe('AuditLoggerService', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     expect((await AuditLoggerService.create({})).storageKind).toBe('memory');
     warn.mockRestore();
+  });
+});
+
+// ============================================================ local API server
+
+describe('local API server', () => {
+  it('serves JSON posts on the loopback host only', async () => {
+    const server = createLocalServer({ '/echo': postHandler(async (body) => body) });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const call = (path: string, headers: Record<string, string>, body = '{"a":1}') =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = httpRequest({ host: '127.0.0.1', port, path, method: 'POST', headers }, (res) => {
+          let text = '';
+          res.on('data', (c: Buffer) => (text += c.toString()));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body: text }));
+        });
+        req.on('error', reject);
+        req.end(body);
+      });
+    const json = { 'content-type': 'application/json' };
+
+    expect(await call('/echo', json)).toEqual({ status: 200, body: '{"a":1}' });
+    expect((await call('/echo', json, '{')).status).toBe(400);
+    expect((await call('/echo', { 'content-type': 'text/plain' })).status).toBe(415);
+    expect((await call('/echo', { ...json, host: 'evil.example' })).status).toBe(403);
+    expect((await call('/nope', json)).status).toBe(404);
+    expect((await call('/echo', json, 'x'.repeat(70_000))).status).toBe(413);
+    server.close();
   });
 });

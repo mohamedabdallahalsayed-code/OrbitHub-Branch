@@ -36,10 +36,7 @@ export class InMemoryAuditRepository implements IAuditRepository {
 export class PostgresAuditRepository implements IAuditRepository {
   public readonly kind = 'postgres';
 
-  constructor(
-    private readonly db: NodePgDatabase,
-    private readonly pool: pg.Pool,
-  ) {}
+  constructor(private readonly db: NodePgDatabase) {}
 
   /** Connects and ensures the table exists. Throws if unreachable. */
   public static async connect(connectionString: string): Promise<PostgresAuditRepository> {
@@ -64,7 +61,7 @@ export class PostgresAuditRepository implements IAuditRepository {
       await pool.end().catch(() => undefined);
       throw err;
     }
-    return new PostgresAuditRepository(drizzle(pool), pool);
+    return new PostgresAuditRepository(drizzle(pool));
   }
 
   public async save(record: NewAuditRecord): Promise<AuditRecord> {
@@ -91,10 +88,6 @@ export class PostgresAuditRepository implements IAuditRepository {
   public async recent(limit: number): Promise<AuditRecord[]> {
     const rows = await this.db.select().from(branchAuditLogs).orderBy(desc(branchAuditLogs.createdAt)).limit(limit);
     return rows as AuditRecord[];
-  }
-
-  public async close(): Promise<void> {
-    await this.pool.end();
   }
 }
 
