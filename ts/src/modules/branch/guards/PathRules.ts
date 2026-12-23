@@ -1,4 +1,4 @@
-/** Path and name rules used by the guard. They repeat the rules of the C++ core (cpp/src/paths.hpp) and must stay equal. */
+/** Path and name rules used by TypeScript; the C++ safety gate keeps matching write rules. */
 export class PathRules {
   /** Relative path with no "." / ".." segments, no empty segments, no backslashes or control characters. */
   public static isValidRepoPath(path: string): boolean {

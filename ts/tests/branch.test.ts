@@ -1,5 +1,4 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,7 +6,7 @@ import type { Octokit } from '@octokit/rest';
 import { AuditLoggerService, InMemoryAuditRepository } from '../src/modules/branch/audit/AuditLoggerService.js';
 import { GitHubAppAuthService } from '../src/modules/branch/auth/GitHubAppAuthService.js';
 import { BranchWorkflow } from '../src/modules/branch/BranchWorkflow.js';
-import { CoreProcessClient, type ICore } from '../src/modules/branch/core/CoreClient.js';
+import { NativeGuardClient, TypeScriptCoreClient, type ICore } from '../src/modules/branch/core/CoreClient.js';
 import type { AnalyzeResponse, Plan } from '../src/modules/branch/core/contract.js';
 import { GitDataBranchService } from '../src/modules/branch/engine/GitDataBranchService.js';
 import { WriteThrottler } from '../src/modules/branch/engine/WriteThrottler.js';
@@ -396,13 +395,11 @@ describe('PlanService', () => {
   });
 });
 
-// ============================================================ the real C++ core
+// ============================================================ TypeScript planner + C++ safety gate
 
-const coreExe = new CoreProcessClient();
-const binary = process.platform === 'win32' ? 'branch.exe' : 'branch';
-const coreBuilt = existsSync(new URL(`../../cpp/bin/${binary}`, import.meta.url));
+const coreExe = new TypeScriptCoreClient();
 
-describe.skipIf(!coreBuilt)('real C++ core (cpp/bin)', () => {
+describe('TypeScript planner and native C++ safety gate', () => {
   const request = {
     action: 'plan',
     owner: 'o',
@@ -419,7 +416,7 @@ describe.skipIf(!coreBuilt)('real C++ core (cpp/bin)', () => {
     ],
   };
 
-  it('answers with a plan that matches the contract, and the guard accepts it', async () => {
+  it('builds a contract-valid plan and checks it with the C++ guard', async () => {
     const answer = await coreExe.analyze(request);
     expect(answer.status).toBe('ok');
     if (answer.status !== 'ok' || !answer.plan) throw new Error('no plan');
@@ -431,14 +428,14 @@ describe.skipIf(!coreBuilt)('real C++ core (cpp/bin)', () => {
     expect(() => guard.assertSafeOperations(answer.plan?.operations ?? [])).not.toThrow();
   });
 
-  it('asks for files and reports errors as data', async () => {
+  it('asks TypeScript to fetch needed files and reports validation errors as data', async () => {
     const needs = await coreExe.analyze({ ...request, tree: [...request.tree, { path: 'README.md', type: 'blob', sha: 'a5', mode: '100644', size: 10 }] });
     expect(needs).toMatchObject({ status: 'needs_files', paths: ['README.md'] });
     const bad = await coreExe.analyze({ ...request, owner: '..' });
     expect(bad).toMatchObject({ status: 'error', error: { code: 'VALIDATION_ERROR' } });
   });
 
-  it('rewrites links and both guards agree on hostile operations', async () => {
+  it('rewrites links and the C++ guard rejects hostile operations', async () => {
     const tree = [...request.tree, { path: 'README.md', type: 'blob', sha: 'a5', mode: '100644', size: 10 }];
     const answer = await coreExe.analyze({ ...request, tree, files: { 'README.md': '![l](logo.png)' } });
     if (answer.status !== 'ok' || !answer.plan) throw new Error('no plan');
@@ -446,13 +443,13 @@ describe.skipIf(!coreBuilt)('real C++ core (cpp/bin)', () => {
 
     for (const op of [create('.git/config'), create('../x'), create('.env', 'S=1'), remove('README.md'), move('a.ts', 'src/a.ts'), create('.GITHUB/x')]) {
       expect(() => guard.assertSafeOperations([op])).toThrow();
-      expect(await coreExe.analyze({ action: 'guard', targetBranch: 'orbithub/x', operations: [op] })).toMatchObject({ status: 'error' });
+      await expect(new NativeGuardClient().validate('orbithub/x', [op])).rejects.toBeInstanceOf(Error);
     }
   });
 
-  it('the core guard action refuses main and .github', async () => {
-    expect(await coreExe.analyze({ action: 'guard', targetBranch: 'main', operations: [] })).toMatchObject({ status: 'error', error: { code: 'PROTECTED_BRANCH' } });
-    expect(await coreExe.analyze({ action: 'guard', targetBranch: 'orbithub/x', operations: [{ type: 'create', path: '.github/a.yml', content: 'x' }] })).toMatchObject({ error: { code: 'PROTECTED_PATH' } });
+  it('the native guard refuses protected branches and .github paths', async () => {
+    await expect(new NativeGuardClient().validate('main', [])).rejects.toMatchObject({ code: 'PROTECTED_BRANCH' });
+    await expect(new NativeGuardClient().validate('orbithub/x', [create('.github/a.yml')])).rejects.toMatchObject({ code: 'PROTECTED_PATH' });
   });
 });
 

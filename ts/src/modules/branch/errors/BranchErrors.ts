@@ -119,14 +119,14 @@ export class GitHubApiExecutionError extends BranchModuleError {
   }
 }
 
-/** The C++ core refused the request; its code and HTTP status are passed through unchanged. */
+/** The native C++ safety gate refused the request; its code and HTTP status pass through unchanged. */
 export class CoreRejectedError extends BranchModuleError {
   constructor(code: string, statusCode: number, message: string) {
     super(code, statusCode, message);
   }
 }
 
-/** 502: the C++ core could not be started or returned something that is not the agreed contract. */
+/** 502: the native C++ safety gate could not be started or returned an invalid answer. */
 export class CoreUnavailableError extends BranchModuleError {
   constructor(detail: string) {
     super('CORE_UNAVAILABLE', 502, `The analysis core failed: ${detail}`);
