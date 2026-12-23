@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { AuditLoggerService } from './audit/AuditLoggerService.js';
 import { BranchWorkflow } from './BranchWorkflow.js';
 import { GitHubAppAuthService } from './auth/GitHubAppAuthService.js';
-import { CoreProcessClient, type ICore } from './core/CoreClient.js';
+import { TypeScriptCoreClient, type ICore } from './core/CoreClient.js';
 import { GitDataBranchService } from './engine/GitDataBranchService.js';
 import { BranchSafetyGuard } from './guards/BranchSafetyGuard.js';
 import { PlanService } from './planner/PlanService.js';
@@ -19,7 +19,7 @@ export class BranchModule {
     public readonly audit: AuditLoggerService,
   ) {}
 
-  public static create(core: ICore = new CoreProcessClient()): Promise<BranchModule> {
+  public static create(core: ICore = new TypeScriptCoreClient()): Promise<BranchModule> {
     // A failed start (missing key, database down) is retried by the next request instead of being cached.
     BranchModule.instance ??= BranchModule.build(core).catch((err: unknown) => {
       BranchModule.instance = undefined;

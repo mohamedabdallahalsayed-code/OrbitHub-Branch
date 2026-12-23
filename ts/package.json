@@ -1,7 +1,7 @@
 {
   "name": "orbithub-branch-ts",
   "version": "1.0.0",
-  "description": "OrbitHub Branch: fetches from GitHub, calls the C++ core, executes the plan on an isolated branch",
+  "description": "OrbitHub Branch: plans cleanup in TypeScript, checks writes in C++, and opens an isolated pull request",
   "type": "module",
   "private": true,
   "engines": {

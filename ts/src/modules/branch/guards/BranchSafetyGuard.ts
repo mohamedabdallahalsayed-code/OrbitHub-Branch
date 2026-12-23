@@ -14,7 +14,7 @@ const ownerRepo = (field: string) => z.string().refine(PathRules.isValidOwnerOrR
 const branchName = (field: string) => z.string().refine(PathRules.isSafeRefName, `${field} is invalid`);
 
 /**
- * Last check before anything is written to GitHub. It repeats the rules of the C++ core on purpose:
+ * Last check before anything is written to GitHub. It repeats the native guard rules on purpose:
  * the core decides what to plan, this class refuses to execute anything unsafe even if a plan is forged.
  *
  * Rejects: main/master, any branch outside refs/heads/orbithub/*, force updates, anything inside .github/,

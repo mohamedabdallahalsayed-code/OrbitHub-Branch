@@ -1,4 +1,4 @@
-// The JSON contract with the C++ core (cpp/src/analyze.hpp). Every answer is validated against it.
+// The shared plan-response contract used by TypeScript planning and the branch workflow.
 import { z } from 'zod';
 
 export interface CoreRequest {

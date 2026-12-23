@@ -14,8 +14,8 @@ export interface PlanRequest {
 }
 
 /**
- * The "Fetch" half of the workflow: reads the repository from GitHub, hands the data to the C++ core,
- * and returns the plan. It only reads from GitHub and never makes a decision itself.
+ * Reads the repository from GitHub and hands its tree and requested file contents to the planner.
+ * It only reads from GitHub; cleanup decisions are made in PlannerCore.ts.
  */
 export class PlanService {
   constructor(
