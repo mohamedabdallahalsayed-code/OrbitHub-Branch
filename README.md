@@ -98,6 +98,3 @@ The C++ OOP example is intentionally small: `BranchRules` and `ChangeRules` grou
 
 - [Hands-on testing guide](docs/USER_TESTING_GUIDE_AR.md)
 - [How OOP is used in this project](docs/OOP_GUIDE_AR.md)
-- [Branch flow diagram](docs/branch-flow-ar.svg)
-
-![رسم تدفق جزء البرانش](docs/branch-flow-ar.svg)
